@@ -70,36 +70,42 @@ class MultiHeadAttention(nn.Module):
 
         self.out_proj = nn.Linear(model_dim, model_dim)
 
-    def forward(self, x, mask=None):
+    def forward(self, x, key_value=None, mask=None):
         """
-        x:    [B, T, input_dim]
-        mask: broadcastable to [B, H, T, T]
+        x:    [B, T_q, input_dim]
+        key_value: [B, T_kv, input_dim], optional
+        mask: broadcastable to [B, H, T_q, T_kv]
 
-        return: [B, T, model_dim]
+        return: [B, T_q, model_dim]
         """
-        B, T, _ = x.shape
+        if key_value is None:
+            key_value = x
+
+        B, T_q, _ = x.shape
+        _, T_kv, _ = key_value.shape
+
         D = self.model_dim
         H = self.num_heads
         Dh = self.head_dim
 
         # Project input into query, key, and value vectors
-        q = self.q_proj(x)  # [B, T, D]
-        k = self.k_proj(x)  # [B, T, D]
-        v = self.v_proj(x)  # [B, T, D]
+        q = self.q_proj(x)  # [B, T_q, D]
+        k = self.k_proj(x)  # [B, T_kv, D]
+        v = self.v_proj(x)  # [B, T_kv, D]
 
         # [B, T, D] -> [B, T, H, Dh] -> [B, H, T, Dh]
-        q = q.view(B, T, H, Dh).transpose(1, 2)
-        k = k.view(B, T, H, Dh).transpose(1, 2)
-        v = v.view(B, T, H, Dh).transpose(1, 2)
+        q = q.view(B, T_q, H, Dh).transpose(1, 2)
+        k = k.view(B, T_kv, H, Dh).transpose(1, 2)
+        v = v.view(B, T_kv, H, Dh).transpose(1, 2)
 
         out = scaled_dot_product_attention(q, k, v, mask)
 
         # transpose() changes the tensor strides without necessarily
         # rearranging the underlying memory. view() requires compatible
         # contiguous memory layout.
-        # [B, H, T, Dh] -> [B, T, H, Dh] -> [B, T, D]
+        # [B, H, T_q, Dh] -> [B, T_q, H, Dh] -> [B, T_q, D]
         out = out.transpose(1, 2).contiguous()
-        out = out.view(B, T, D)
+        out = out.view(B, T_q, D)
 
         return self.out_proj(out)
 
@@ -165,29 +171,49 @@ class MultiHeadAttention2(nn.Module):
 
 
 def test_multi_head_attention():
+    B = 2
+    T_q = 5
+    T_kv = 10
+    D = 64
+
+    attn = MultiHeadAttention(
+        input_dim=D,
+        model_dim=D,
+        num_heads=4,
+    )
+
+    x = torch.randn(B, T_q, D)
+    context = torch.randn(B, T_kv, D)
+
+    # Self-attention
+    y = attn(x)
+    assert y.shape == (B, T_q, D)
+
+    # Cross-attention
+    y = attn(x, key_value=context)
+    assert y.shape == (B, T_q, D)
+
+
+def test_multi_head_attention2():
     x = torch.randn(2, 5, 32)
 
-    attn = MultiHeadAttention(input_dim=32, model_dim=64, num_heads=4)
-
-    y = attn(x)
-
-    assert y.shape == (2, 5, 64)
-
-    attn_packed = MultiHeadAttention2(
+    attn = MultiHeadAttention2(
         input_dim=32,
         model_dim=64,
         num_heads=4,
     )
 
-    y_packed = attn_packed(x)
-    print(y_packed.shape)
+    y = attn(x)
+    assert y.shape == (2, 5, 64)
 
-    assert y_packed.shape == (2, 5, 64)
+    print(y.shape)
 
 
 if __name__ == "__main__":
     test_scaled_dot_product_attention()
 
     test_multi_head_attention()
+
+    test_multi_head_attention2()
 
     print("All attention tests passed.")
